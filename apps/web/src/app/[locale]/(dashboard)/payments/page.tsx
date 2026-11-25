@@ -15,6 +15,7 @@ import { useTranslations, useLocale } from 'next-intl';
 import { ColumnDef } from '@tanstack/react-table';
 import { usePayments, useDeletePayment } from '@/hooks/use-payments';
 import { DataTable } from '@/components/tables/data-table';
+import type { RowAction } from '@/components/mobile/row-action-sheet';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -284,15 +285,31 @@ export default function PaymentsPage() {
     [handleViewPayment, handleEditPayment, handleDeletePayment, formatCurrency, formatDate, t, tCommon]
   );
 
+  // Row actions for the mobile card list (same handlers as the desktop menu).
+  const getRowActions = useCallback(
+    (payment: PaymentWithParty): RowAction[] => [
+      { id: 'view', label: t('actions.view'), icon: Eye, onSelect: () => handleViewPayment(payment) },
+      { id: 'edit', label: t('actions.edit'), icon: Pencil, onSelect: () => handleEditPayment(payment) },
+      {
+        id: 'delete',
+        label: t('actions.delete'),
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => handleDeletePayment(payment),
+      },
+    ],
+    [handleViewPayment, handleEditPayment, handleDeletePayment, t]
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t('title')}</h1>
           <p className="text-muted-foreground">{t('description')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">
           <Button variant="outline" onClick={handleExportReport}>
             <Download className="mr-2 h-4 w-4" />
             {t('exportButton')}
@@ -305,7 +322,7 @@ export default function PaymentsPage() {
       </div>
 
       {/* Filters */}
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-4">
         <div className="flex items-center gap-2">
           <Filter className="h-4 w-4 text-muted-foreground" />
           <span className="text-sm text-muted-foreground">{t('filterLabel')}</span>
@@ -314,7 +331,7 @@ export default function PaymentsPage() {
           value={queryParams.type || 'all'}
           onValueChange={handleTypeFilter}
         >
-          <SelectTrigger className="w-[180px]">
+          <SelectTrigger className="flex-1 sm:w-[180px] sm:flex-none">
             <SelectValue placeholder={t('filterAll')} />
           </SelectTrigger>
           <SelectContent>
@@ -337,6 +354,51 @@ export default function PaymentsPage() {
         onSearchChange={handleSearch}
         searchPlaceholder={t('searchPlaceholder')}
         isLoading={isLoading}
+        mobileCard={{
+          getTitle: (payment) => payment.reference || payment.party.name,
+          renderSummary: (payment) => {
+            const isReceived = payment.type === 'received';
+            return (
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  {isReceived ? (
+                    <ArrowDownCircle className="h-5 w-5 shrink-0 text-green-600" />
+                  ) : (
+                    <ArrowUpCircle className="h-5 w-5 shrink-0 text-orange-600" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{payment.party.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {formatDate(payment.paymentDate)}
+                      {payment.reference ? ` · ${payment.reference}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0 text-end">
+                  <p className="text-sm font-semibold tabular-nums">
+                    {formatCurrency(payment.amount, payment.currency)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {isReceived ? t('type.received') : t('type.made')}
+                  </p>
+                </div>
+              </div>
+            );
+          },
+          getDetails: (payment) => [
+            { label: t('columns.reference'), value: payment.reference || '—' },
+            {
+              label: t('columns.method'),
+              value: (
+                <span className="capitalize">{payment.paymentMethod?.replace('_', ' ') || '—'}</span>
+              ),
+            },
+            { label: t('columns.date'), value: formatDate(payment.paymentDate) },
+            { label: t('columns.party'), value: payment.party.name },
+          ],
+          getActions: getRowActions,
+          primaryActionIds: ['view', 'edit'],
+        }}
       />
 
       {/* Delete Confirmation Dialog */}

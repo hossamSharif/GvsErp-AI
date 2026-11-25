@@ -259,7 +259,7 @@ export default function SupplierDetailPage() {
   // Loading state
   if (isSupplierLoading) {
     return (
-      <div className="space-y-6 p-8">
+      <div className="space-y-4 md:space-y-6 md:p-8">
         <div className="flex items-center gap-4">
           <Skeleton className="h-10 w-10" />
           <div className="space-y-2">
@@ -294,24 +294,24 @@ export default function SupplierDetailPage() {
   const balance = supplier.balance || 0;
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-4 md:space-y-6 md:p-8">
       {/* Page Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
           <Button
             variant="ghost"
             size="icon"
             aria-label={t('detail.goBack')}
             onClick={handleBack}
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
           </Button>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">{supplier.name}</h1>
+          <div className="min-w-0">
+            <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{supplier.name}</h1>
             <p className="text-muted-foreground">{t('detail.supplierSubtitle')}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 [&>*]:flex-1 sm:flex-nowrap sm:[&>*]:flex-none">
           {supplier.ledgerAccountId && (
             <Button asChild variant="outline">
               <Link href={`/${locale}/accounting/ledger?account_id=${supplier.ledgerAccountId}`}>
@@ -527,6 +527,64 @@ export default function SupplierDetailPage() {
               onPageChange={() => {}}
               onSortingChange={() => {}}
               isLoading={false}
+              mobileCard={{
+                renderSummary: (row) => (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">
+                        {row.id === BROUGHT_FORWARD_ID
+                          ? row.description
+                          : row.reference || row.description || '-'}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {row.id === BROUGHT_FORWARD_ID ? '—' : formatDate(row.date)}
+                        {row.id !== BROUGHT_FORWARD_ID &&
+                          ` · ${t(
+                            `txnTypes.${row.type}` as
+                              | 'txnTypes.invoice'
+                              | 'txnTypes.payment'
+                              | 'txnTypes.return'
+                              | 'txnTypes.opening'
+                          )}`}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-end">
+                      {row.debit > 0 && (
+                        <p className="text-sm font-semibold tabular-nums text-red-600">
+                          +{formatCurrency(row.debit)}
+                        </p>
+                      )}
+                      {row.credit > 0 && (
+                        <p className="text-sm font-semibold tabular-nums text-green-600">
+                          −{formatCurrency(row.credit)}
+                        </p>
+                      )}
+                      <p
+                        className={cn('text-xs tabular-nums', {
+                          'text-red-600': row.balance > 0,
+                          'text-green-600': row.balance < 0,
+                          'text-muted-foreground': row.balance === 0,
+                        })}
+                      >
+                        {formatCurrency(row.balance)}
+                      </p>
+                    </div>
+                  </div>
+                ),
+                getDetails: (row) => [
+                  { label: t('txnColumns.reference'), value: row.reference || '-' },
+                  { label: t('txnColumns.description'), value: row.description || '-' },
+                  {
+                    label: t('txnColumns.debit'),
+                    value: row.debit > 0 ? formatCurrency(row.debit) : '-',
+                  },
+                  {
+                    label: t('txnColumns.credit'),
+                    value: row.credit > 0 ? formatCurrency(row.credit) : '-',
+                  },
+                  { label: t('txnColumns.balance'), value: formatCurrency(row.balance) },
+                ],
+              }}
             />
           ) : (
             <div className="flex flex-col items-center justify-center py-12 text-center">

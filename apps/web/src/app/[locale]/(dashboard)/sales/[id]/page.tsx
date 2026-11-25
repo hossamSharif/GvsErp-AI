@@ -253,7 +253,7 @@ export default function SaleDetailPage() {
           </Button>
           <div>
             <div className="flex items-center gap-3">
-              <h1 className="text-2xl font-bold">{invoice.invoiceNumber}</h1>
+              <h1 className="text-xl font-bold sm:text-2xl">{invoice.invoiceNumber}</h1>
               <Badge variant={statusConfig.variant} className="gap-1">
                 <StatusIcon className="h-3 w-3" />
                 {tStatus(invoice.status)}
@@ -265,7 +265,7 @@ export default function SaleDetailPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div className="flex flex-wrap items-center gap-2 sm:ms-auto sm:flex-nowrap">
           {(invoice.status === 'draft' || invoice.status === 'final') && (
             <Button variant="outline" asChild>
               <Link href={`/${locale}/sales/${invoiceId}/edit`}>
@@ -406,47 +406,71 @@ export default function SaleDetailPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-12">{t('itemsTable.row')}</TableHead>
-                <TableHead>{t('itemsTable.item')}</TableHead>
-                <TableHead>{t('itemsTable.description')}</TableHead>
-                <TableHead className="text-right">{t('itemsTable.qty')}</TableHead>
-                <TableHead className="text-right">{t('itemsTable.unitPrice')}</TableHead>
-                <TableHead className="text-right">{t('itemsTable.discountPercent')}</TableHead>
-                <TableHead className="text-right">{t('itemsTable.taxPercent')}</TableHead>
-                <TableHead className="text-right">{t('itemsTable.total')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoice.items.map((item, index) => (
-                <TableRow key={item.id}>
-                  <TableCell className="text-muted-foreground">{index + 1}</TableCell>
-                  <TableCell>
-                    <div>
-                      <p className="font-medium">{item.item.name}</p>
-                      {item.item.sku && (
-                        <p className="text-xs text-muted-foreground">{item.item.sku}</p>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {item.description || '-'}
-                  </TableCell>
-                  <TableCell className="text-right">{item.quantity}</TableCell>
-                  <TableCell className="text-right">
-                    {formatAmount(item.unitPrice)}
-                  </TableCell>
-                  <TableCell className="text-right">{item.discountPercent}%</TableCell>
-                  <TableCell className="text-right">{item.taxRate}%</TableCell>
-                  <TableCell className="text-right font-medium">
-                    {formatAmount(item.lineTotal)}
-                  </TableCell>
+          {/* Phones: one compact card per line */}
+          <div className="divide-y md:hidden">
+            {invoice.items.map((item, index) => (
+              <div key={item.id} className="flex items-start gap-3 px-4 py-3">
+                <span className="mt-0.5 flex h-5 min-w-[1.25rem] items-center justify-center rounded bg-muted px-1 text-xs text-muted-foreground">
+                  {index + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium leading-snug">{item.item.name}</p>
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {item.quantity} × {formatAmount(item.unitPrice)}
+                    {item.discountPercent > 0 && ` · −${item.discountPercent}%`}
+                    {item.taxRate > 0 && ` · ${t('itemsTable.taxPercent')} ${item.taxRate}%`}
+                  </p>
+                  {item.description && (
+                    <p className="text-xs text-muted-foreground">{item.description}</p>
+                  )}
+                </div>
+                <p className="shrink-0 font-semibold tabular-nums">{formatAmount(item.lineTotal)}</p>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-12">{t('itemsTable.row')}</TableHead>
+                  <TableHead>{t('itemsTable.item')}</TableHead>
+                  <TableHead>{t('itemsTable.description')}</TableHead>
+                  <TableHead className="text-right">{t('itemsTable.qty')}</TableHead>
+                  <TableHead className="text-right">{t('itemsTable.unitPrice')}</TableHead>
+                  <TableHead className="text-right">{t('itemsTable.discountPercent')}</TableHead>
+                  <TableHead className="text-right">{t('itemsTable.taxPercent')}</TableHead>
+                  <TableHead className="text-right">{t('itemsTable.total')}</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {invoice.items.map((item, index) => (
+                  <TableRow key={item.id}>
+                    <TableCell className="text-muted-foreground">{index + 1}</TableCell>
+                    <TableCell>
+                      <div>
+                        <p className="font-medium">{item.item.name}</p>
+                        {item.item.sku && (
+                          <p className="text-xs text-muted-foreground">{item.item.sku}</p>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {item.description || '-'}
+                    </TableCell>
+                    <TableCell className="text-right">{item.quantity}</TableCell>
+                    <TableCell className="text-right">
+                      {formatAmount(item.unitPrice)}
+                    </TableCell>
+                    <TableCell className="text-right">{item.discountPercent}%</TableCell>
+                    <TableCell className="text-right">{item.taxRate}%</TableCell>
+                    <TableCell className="text-right font-medium">
+                      {formatAmount(item.lineTotal)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </CardContent>
       </Card>
 

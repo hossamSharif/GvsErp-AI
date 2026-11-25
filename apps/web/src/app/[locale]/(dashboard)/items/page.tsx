@@ -18,6 +18,7 @@ import { useItems, useDeleteItem } from '@/hooks/use-items';
 import { BulkPriceDialog } from '@/components/dialogs/bulk-price-dialog';
 import { ItemQuickModal } from '@/components/forms/item-quick-modal';
 import { DataTable } from '@/components/tables/data-table';
+import type { RowAction } from '@/components/mobile/row-action-sheet';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -301,6 +302,27 @@ export default function ItemsPage() {
     [handleViewItem, handleViewMovement, handleDeleteItem, t, tCommon, tStatus]
   );
 
+  // Row actions for the mobile card list (same handlers as the desktop menu).
+  const getRowActions = useCallback(
+    (item: ItemWithCategory): RowAction[] => [
+      { id: 'view', label: t('actions.viewDetails'), icon: Eye, onSelect: () => handleViewItem(item) },
+      {
+        id: 'movement',
+        label: t('actions.viewMovement'),
+        icon: ArrowRightLeft,
+        onSelect: () => handleViewMovement(item),
+      },
+      {
+        id: 'delete',
+        label: t('actions.delete'),
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => handleDeleteItem(item),
+      },
+    ],
+    [handleViewItem, handleViewMovement, handleDeleteItem, t]
+  );
+
   // Error state
   if (error) {
     return (
@@ -312,7 +334,7 @@ export default function ItemsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -376,10 +398,10 @@ export default function ItemsPage() {
       />
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-4">
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-4">
         {categoriesData?.data && categoriesData.data.length > 0 && (
-          <div className="flex items-center gap-2">
-            <Filter className="h-4 w-4 text-muted-foreground" />
+          <div className="flex min-w-0 items-center gap-2">
+            <Filter className="hidden h-4 w-4 text-muted-foreground sm:block" />
             <Select
               value={queryParams.categoryId || 'all'}
               onValueChange={(value) =>
@@ -390,7 +412,7 @@ export default function ItemsPage() {
                 }))
               }
             >
-              <SelectTrigger className="w-[200px]">
+              <SelectTrigger className="w-full sm:w-[200px]">
                 <SelectValue placeholder={t('filterAllCategories')} />
               </SelectTrigger>
               <SelectContent>
@@ -406,7 +428,7 @@ export default function ItemsPage() {
         )}
 
         {/* Expiring Within Filter */}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Select
             value={
               queryParams.expiringWithinDays !== undefined
@@ -421,7 +443,7 @@ export default function ItemsPage() {
               }))
             }
           >
-            <SelectTrigger className="w-[200px]">
+            <SelectTrigger className="w-full sm:w-[200px]">
               <SelectValue placeholder={t('filters.expiringWithin')} />
             </SelectTrigger>
             <SelectContent>
@@ -468,6 +490,37 @@ export default function ItemsPage() {
         onSortingChange={handleSortChange}
         onSearchChange={handleSearch}
         searchValue={searchInput}
+        mobileCard={{
+          getTitle: (item) => item.name,
+          renderSummary: (item) => (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="line-clamp-2 font-medium leading-snug">{item.name}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {[item.sku, item.category?.name || t('uncategorized')].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+              {!item.isActive && (
+                <Badge variant="secondary" className="shrink-0 text-[10px]">
+                  {tStatus('inactive')}
+                </Badge>
+              )}
+            </div>
+          ),
+          getDetails: (item) => [
+            { label: t('columns.sku'), value: <span className="font-mono">{item.sku || '-'}</span> },
+            {
+              label: t('columns.barcode'),
+              value: <span className="font-mono">{item.barcode || '-'}</span>,
+            },
+            { label: t('columns.brand'), value: item.brand || '-' },
+            { label: t('columns.category'), value: item.category?.name || t('uncategorized') },
+            { label: t('columns.unit'), value: item.unitOfMeasure },
+            { label: t('columns.tax'), value: `${item.taxRate}%` },
+          ],
+          getActions: getRowActions,
+          primaryActionIds: ['view', 'movement'],
+        }}
       />
 
       {/* Delete Confirmation Dialog */}

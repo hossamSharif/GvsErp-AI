@@ -312,7 +312,17 @@
     "firstPage": "الانتقال للصفحة الأولى",
     "previousPage": "الصفحة السابقة",
     "nextPage": "الصفحة التالية",
-    "lastPage": "الانتقال للصفحة الأخيرة"
+    "lastPage": "الانتقال للصفحة الأخيرة",
+    "mobile": {
+      "actions": "الإجراءات",
+      "moreActions": "إجراءات أخرى",
+      "filters": "الفلاتر",
+      "clear": "مسح",
+      "done": "تم",
+      "previousPage": "الصفحة السابقة",
+      "nextPage": "الصفحة التالية",
+      "pageOf": "صفحة {page} من {total}"
+    }
   },
   "items": {
     "list": {

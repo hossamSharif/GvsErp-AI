@@ -16,6 +16,7 @@ import { useTranslations } from 'next-intl';
 import { ColumnDef } from '@tanstack/react-table';
 import { useParties, useDeleteParty } from '@/hooks/use-parties';
 import { DataTable } from '@/components/tables/data-table';
+import type { RowAction } from '@/components/mobile/row-action-sheet';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -251,15 +252,32 @@ export default function SuppliersPage() {
     [handleViewSupplier, handleEditSupplier, handleMakePayment, handleDeleteSupplier, formatCurrency, t]
   );
 
+  // Row actions for the mobile card list (same handlers as the desktop menu).
+  const getRowActions = useCallback(
+    (party: Party): RowAction[] => [
+      { id: 'view', label: t('actions.viewDetails'), icon: Eye, onSelect: () => handleViewSupplier(party) },
+      { id: 'edit', label: t('actions.edit'), icon: Pencil, onSelect: () => handleEditSupplier(party) },
+      { id: 'payment', label: t('actions.makePayment'), icon: DollarSign, onSelect: () => handleMakePayment(party) },
+      {
+        id: 'delete',
+        label: t('actions.delete'),
+        icon: Trash2,
+        destructive: true,
+        onSelect: () => handleDeleteSupplier(party),
+      },
+    ],
+    [handleViewSupplier, handleEditSupplier, handleMakePayment, handleDeleteSupplier, t]
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t('list.suppliersTitle')}</h1>
           <p className="text-muted-foreground">{t('list.suppliersDescription')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">
           <Button variant="outline" onClick={handleExportReport}>
             <Download className="mr-2 h-4 w-4" />
             {t('list.exportReport')}
@@ -283,6 +301,45 @@ export default function SuppliersPage() {
         onSearchChange={handleSearch}
         searchPlaceholder={t('list.searchSuppliers')}
         isLoading={isLoading}
+        mobileCard={{
+          getTitle: (party) => party.name,
+          renderSummary: (party) => (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="truncate font-medium">{party.name}</p>
+                <p className="truncate text-xs text-muted-foreground" dir="ltr">
+                  {party.phone || party.email || '-'}
+                </p>
+              </div>
+              <div className="shrink-0 text-end">
+                <p
+                  className={cn('text-sm font-semibold tabular-nums', {
+                    'text-red-600': party.balance > 0,
+                    'text-green-600': party.balance < 0,
+                    'text-muted-foreground': party.balance === 0,
+                  })}
+                >
+                  {formatCurrency(party.balance)}
+                </p>
+                {!party.isActive && (
+                  <Badge variant="secondary" className="mt-0.5 text-[10px]">
+                    {t('status.inactive')}
+                  </Badge>
+                )}
+              </div>
+            </div>
+          ),
+          getDetails: (party) => [
+            { label: t('columns.phone'), value: party.phone || '-' },
+            { label: t('columns.taxNumber'), value: party.taxNumber || '-' },
+            {
+              label: t('columns.status'),
+              value: party.isActive ? t('status.active') : t('status.inactive'),
+            },
+          ],
+          getActions: getRowActions,
+          primaryActionIds: ['view', 'edit', 'payment'],
+        }}
       />
 
       {/* Delete Confirmation Dialog */}

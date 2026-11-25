@@ -249,7 +249,7 @@ export function ItemQuickModal({ open, onOpenChange, mode, item, onSaved }: Item
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-h-none sm:max-w-2xl sm:overflow-visible">
         <DialogHeader>
           <DialogTitle>{mode === 'create' ? tModal('createTitle') : tModal('editTitle')}</DialogTitle>
           <DialogDescription>
@@ -384,7 +384,7 @@ export function ItemQuickModal({ open, onOpenChange, mode, item, onSaved }: Item
               ) : (
                 <div className="space-y-2">
                   {fields.map((field, index) => (
-                    <div key={field.id} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
+                    <div key={field.id} className="grid grid-cols-2 gap-2 items-end rounded-md border p-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:rounded-none sm:border-0 sm:p-0">
                       <FormField
                         control={form.control}
                         name={`prices.${index}.priceTier`}
@@ -447,7 +447,7 @@ export function ItemQuickModal({ open, onOpenChange, mode, item, onSaved }: Item
                         size="icon"
                         aria-label={tModal('removePriceAriaLabel')}
                         onClick={() => remove(index)}
-                        className="text-destructive"
+                        className="justify-self-end text-destructive sm:justify-self-auto"
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -464,7 +464,7 @@ export function ItemQuickModal({ open, onOpenChange, mode, item, onSaved }: Item
               </div>
             )}
 
-            <DialogFooter>
+            <DialogFooter className="gap-2 sm:gap-0">
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 {tModal('cancel')}
               </Button>

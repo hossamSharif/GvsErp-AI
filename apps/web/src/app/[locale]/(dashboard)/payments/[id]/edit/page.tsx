@@ -101,15 +101,15 @@ export default function EditPaymentPage() {
   );
 
   return (
-    <div className="space-y-6 p-8">
-      <div className="flex items-center gap-4">
+    <div className="space-y-4 md:space-y-6 md:p-8">
+      <div className="flex items-center gap-2 sm:gap-4">
         <Button variant="ghost" size="icon" asChild aria-label={t('back')}>
           <Link href={`/${locale}/payments/${id}`}>
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
           </Link>
         </Button>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t('title')}</h1>
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{t('title')}</h1>
           <p className="text-muted-foreground">{t('description')}</p>
         </div>
       </div>
@@ -177,7 +177,7 @@ export default function EditPaymentPage() {
             </CardContent>
           </Card>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end [&>*]:h-11 sm:[&>*]:h-10">
             <Button type="button" variant="outline" onClick={handleCancel} disabled={updatePayment.isPending}>
               {tCommon('cancel')}
             </Button>

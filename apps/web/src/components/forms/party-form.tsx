@@ -496,7 +496,7 @@ export function PartyForm({
         )}
 
         {/* Form Actions */}
-        <div className="flex items-center justify-end gap-4">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-4 [&>*]:h-11 sm:[&>*]:h-10">
           {onCancel && (
             <Button type="button" variant="outline" onClick={onCancel} disabled={isLoading}>
               {t('cancel')}

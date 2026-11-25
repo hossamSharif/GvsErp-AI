@@ -69,6 +69,7 @@ import { Save, Loader2, DollarSign } from 'lucide-react';
 import { useBanks } from '@/hooks/use-banks';
 import { usePaymentOutstandingInvoices } from '@/hooks/use-payments';
 import { CurrencySelect } from '@/components/forms/currency-select';
+import { useIsMobile } from '@/hooks/use-media-query';
 
 const SENTINEL_CASH = '__cash__';
 
@@ -111,6 +112,7 @@ export function PaymentForm({
 }: PaymentFormProps) {
   const tForm = useTranslations('payments.form');
   const tAlloc = useTranslations('payments.form.allocations');
+  const isMobile = useIsMobile();
   const tConfirm = useTranslations('payments.form.confirm');
 
   const form = useForm<PaymentFormData>({
@@ -509,47 +511,43 @@ export function PaymentForm({
               </p>
             ) : (
               <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{tAlloc('invoice')}</TableHead>
-                      <TableHead>{tAlloc('date')}</TableHead>
-                      <TableHead className="text-end">{tAlloc('total')}</TableHead>
-                      <TableHead className="text-end">
-                        {tAlloc('outstanding')}
-                      </TableHead>
-                      <TableHead className="text-end w-40">
-                        {tAlloc('applied')}
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
+                {isMobile ? (
+                  <div className="space-y-2">
                     {outstandingInvoices.map((inv) => (
-                      <TableRow key={inv.invoice_id}>
-                        <TableCell className="font-mono text-sm">
-                          {inv.invoice_number}
-                        </TableCell>
-                        <TableCell className="text-sm">
-                          {inv.invoice_date}
-                          <span className="text-xs text-muted-foreground ms-2">
-                            ({tAlloc('days', { count: inv.days_outstanding })})
+                      <div key={inv.invoice_id} className="space-y-2 rounded-lg border p-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate font-mono text-sm font-medium">
+                              {inv.invoice_number}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {inv.invoice_date} · {tAlloc('days', { count: inv.days_outstanding })}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-end text-xs">
+                            <p className="text-muted-foreground">
+                              {tAlloc('total')}: <span className="font-mono">{inv.total.toFixed(2)}</span>
+                            </p>
+                            <p className="font-medium">
+                              {tAlloc('outstanding')}:{' '}
+                              <span className="font-mono">{inv.outstanding.toFixed(2)}</span>
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {tAlloc('applied')}
                           </span>
-                        </TableCell>
-                        <TableCell className="text-end font-mono">
-                          {inv.total.toFixed(2)}
-                        </TableCell>
-                        <TableCell className="text-end font-mono">
-                          {inv.outstanding.toFixed(2)}
-                        </TableCell>
-                        <TableCell className="text-end">
                           <Input
                             type="number"
+                            inputMode="decimal"
                             step="0.01"
                             min={0}
                             max={inv.outstanding}
                             value={allocations[inv.invoice_id] ?? ''}
                             placeholder="0.00"
-                            className="text-end font-mono"
+                            className="h-11 flex-1 text-end font-mono text-base"
+                            aria-label={`${tAlloc('applied')} ${inv.invoice_number}`}
                             onChange={(e) =>
                               handleAllocationChange(
                                 inv.invoice_id,
@@ -558,11 +556,80 @@ export function PaymentForm({
                               )
                             }
                           />
-                        </TableCell>
-                      </TableRow>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="h-11 shrink-0 px-3"
+                            onClick={() =>
+                              handleAllocationChange(
+                                inv.invoice_id,
+                                String(inv.outstanding),
+                                inv.outstanding
+                              )
+                            }
+                          >
+                            {inv.outstanding.toFixed(2)}
+                          </Button>
+                        </div>
+                      </div>
                     ))}
-                  </TableBody>
-                </Table>
+                  </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{tAlloc('invoice')}</TableHead>
+                        <TableHead>{tAlloc('date')}</TableHead>
+                        <TableHead className="text-end">{tAlloc('total')}</TableHead>
+                        <TableHead className="text-end">
+                          {tAlloc('outstanding')}
+                        </TableHead>
+                        <TableHead className="text-end w-40">
+                          {tAlloc('applied')}
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {outstandingInvoices.map((inv) => (
+                        <TableRow key={inv.invoice_id}>
+                          <TableCell className="font-mono text-sm">
+                            {inv.invoice_number}
+                          </TableCell>
+                          <TableCell className="text-sm">
+                            {inv.invoice_date}
+                            <span className="text-xs text-muted-foreground ms-2">
+                              ({tAlloc('days', { count: inv.days_outstanding })})
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-end font-mono">
+                            {inv.total.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-end font-mono">
+                            {inv.outstanding.toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-end">
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min={0}
+                              max={inv.outstanding}
+                              value={allocations[inv.invoice_id] ?? ''}
+                              placeholder="0.00"
+                              className="text-end font-mono"
+                              onChange={(e) =>
+                                handleAllocationChange(
+                                  inv.invoice_id,
+                                  e.target.value,
+                                  inv.outstanding
+                                )
+                              }
+                            />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
                 <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
                   <div>
                     {tAlloc('summary', {
@@ -586,7 +653,7 @@ export function PaymentForm({
           </CardContent>
         </Card>
 
-        <div className="flex items-center justify-end gap-4">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-4 [&>*]:h-11 sm:[&>*]:h-10">
           {onCancel && (
             <Button type="button" variant="outline" onClick={onCancel} disabled={isLoading}>
               {tForm('cancel')}

@@ -275,7 +275,7 @@ export function ItemForm({
     <Form {...form}>
       <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
         <Tabs value={activeTab} onValueChange={setActiveTab} dir={direction}>
-          <TabsList className="grid w-full grid-cols-4">
+          <TabsList className="grid h-auto w-full grid-cols-2 sm:h-10 sm:grid-cols-4">
             <TabsTrigger value="basic">{tTabs('basic')}</TabsTrigger>
             <TabsTrigger value="pricing">{tTabs('pricing')}</TabsTrigger>
             <TabsTrigger value="packaging">{tTabs('packaging')}</TabsTrigger>
@@ -614,7 +614,7 @@ export function ItemForm({
                   priceFields.map((field, index) => (
                     <div
                       key={field.id}
-                      className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end p-4 border rounded-lg"
+                      className="grid grid-cols-2 md:grid-cols-5 gap-3 md:gap-4 items-start md:items-end p-3 md:p-4 border rounded-lg"
                     >
                       {/* Price Tier */}
                       <FormField
@@ -850,7 +850,7 @@ export function ItemForm({
         </Tabs>
 
         {/* Form Actions */}
-        <div className="flex items-center justify-end gap-4">
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-4 [&>*]:h-11 sm:[&>*]:h-10">
           {onCancel && (
             <Button type="button" variant="outline" onClick={onCancel}>
               {tActions('cancel')}

@@ -312,7 +312,17 @@
     "firstPage": "Go to first page",
     "previousPage": "Go to previous page",
     "nextPage": "Go to next page",
-    "lastPage": "Go to last page"
+    "lastPage": "Go to last page",
+    "mobile": {
+      "actions": "Actions",
+      "moreActions": "More actions",
+      "filters": "Filters",
+      "clear": "Clear",
+      "done": "Done",
+      "previousPage": "Previous page",
+      "nextPage": "Next page",
+      "pageOf": "Page {page} of {total}"
+    }
   },
   "items": {
     "list": {

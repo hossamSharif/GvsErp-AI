@@ -99,23 +99,23 @@ export default function PaymentDetailsPage() {
   );
 
   return (
-    <div className="space-y-6 p-8">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+    <div className="space-y-4 md:space-y-6 md:p-8">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
           <Button variant="ghost" size="icon" asChild aria-label={t('back')}>
             <Link href={`/${locale}/payments`}>
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
             </Link>
           </Button>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">{t('title')}</h1>
+          <div className="min-w-0">
+            <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{t('title')}</h1>
             {payment?.reference && (
               <p className="text-muted-foreground font-mono">{payment.reference}</p>
             )}
           </div>
         </div>
         {payment && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">
             <Button
               variant="outline"
               onClick={() => router.push(`/${locale}/payments/${payment.id}/edit`)}
