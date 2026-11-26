@@ -20,7 +20,7 @@ import { useItems } from '@/hooks/use-items';
 import { useDebounce } from '@/hooks/use-debounce';
 import { useOnline } from '@/hooks/use-online';
 import { ItemQuickModal } from '@/components/forms/item-quick-modal';
-import { toQuickAddItem, type QuickAddItem } from '@/components/forms/item-quick-add';
+import { ItemPriceCompare, toQuickAddItem, type QuickAddItem } from '@/components/forms/item-quick-add';
 import { api } from '@/lib/api-client';
 import type { DraftInvoiceItem, ItemWithCategory, ItemWithRelations, PriceTier } from '@erp/shared';
 
@@ -242,9 +242,7 @@ export function MobileItemPicker({
                       <p className="truncate text-xs text-muted-foreground">
                         {[item.sku, item.unitOfMeasure].filter(Boolean).join(' · ')}
                       </p>
-                      <p className="text-sm font-semibold tabular-nums">
-                        {item.unitPrice.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                      </p>
+                      <ItemPriceCompare item={item} priceTier={priceTier} compact />
                     </button>
                     {line ? (
                       <div className="flex shrink-0 items-center gap-1">

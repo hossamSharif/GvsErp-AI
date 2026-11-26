@@ -45,6 +45,9 @@ export interface QuickAddItem {
   unitOfMeasure: string;
   unitPrice: number;
   taxRate: number;
+  /** Retail and cost prices, shown side by side in search results for comparison. */
+  sellingPrice: number | null;
+  costPrice: number | null;
 }
 
 interface ItemQuickAddProps {
@@ -77,7 +80,78 @@ export function toQuickAddItem(i: ItemWithCategory, priceTier: PriceTier): Quick
     unitOfMeasure: i.unitOfMeasure,
     unitPrice: tierPrice ?? prices[0]?.price ?? 0,
     taxRate: i.taxRate,
+    sellingPrice: prices.find((p) => p.priceTier === 'retail')?.price ?? null,
+    costPrice: prices.find((p) => p.priceTier === 'cost')?.price ?? null,
   };
+}
+
+/**
+ * Selling vs cost price (plus margin) for a search result, so the user can
+ * compare before picking. The tier the invoice will use is emphasized; a
+ * non-positive margin is flagged red. `compact` renders one wrapping line
+ * for the mobile picker.
+ */
+export function ItemPriceCompare({
+  item,
+  priceTier,
+  compact,
+}: {
+  item: QuickAddItem;
+  priceTier: PriceTier;
+  compact?: boolean;
+}) {
+  const t = useTranslations('sales.form');
+  const fmt = (v: number | null) => (v == null ? '—' : v.toLocaleString());
+  const sellActive = priceTier !== 'cost';
+  const margin =
+    item.sellingPrice != null && item.costPrice != null && item.sellingPrice > 0
+      ? ((item.sellingPrice - item.costPrice) / item.sellingPrice) * 100
+      : null;
+  const marginEl =
+    margin == null ? null : (
+      <span
+        className={cn(
+          'rounded px-1 text-[11px] font-medium tabular-nums',
+          margin > 0
+            ? 'bg-green-500/10 text-green-700 dark:text-green-400'
+            : 'bg-destructive/10 text-destructive'
+        )}
+        title={t('priceMargin')}
+      >
+        {margin > 0 ? '+' : ''}
+        {margin.toFixed(0)}%
+      </span>
+    );
+  const valueClass = (active: boolean) =>
+    cn('tabular-nums', active ? 'font-semibold text-foreground' : 'text-muted-foreground');
+
+  if (compact) {
+    return (
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+        <span>
+          <span className="text-xs text-muted-foreground">{t('priceSell')} </span>
+          <span className={valueClass(sellActive)}>{fmt(item.sellingPrice)}</span>
+        </span>
+        <span>
+          <span className="text-xs text-muted-foreground">{t('priceCost')} </span>
+          <span className={valueClass(!sellActive)}>{fmt(item.costPrice)}</span>
+        </span>
+        {marginEl}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-3">
+      {marginEl}
+      <div className="grid grid-cols-2 gap-x-4 text-end">
+        <span className="text-[11px] text-muted-foreground">{t('priceSell')}</span>
+        <span className="text-[11px] text-muted-foreground">{t('priceCost')}</span>
+        <span className={cn('text-sm', valueClass(sellActive))}>{fmt(item.sellingPrice)}</span>
+        <span className={cn('text-sm', valueClass(!sellActive))}>{fmt(item.costPrice)}</span>
+      </div>
+    </div>
+  );
 }
 
 // --- Barcode-scanner auto-detection tuning -----------------------------------
@@ -458,13 +532,11 @@ export function ItemQuickAdd({ onSelect, priceTier, inputRef: externalRef, disab
                     <div className="min-w-0">
                       <p className="truncate font-medium">{item.name}</p>
                       <p className="truncate text-xs text-muted-foreground">
-                        {[item.sku, item.barcode].filter(Boolean).join(' · ') ||
-                          item.unitOfMeasure}
+                        {[item.sku, item.barcode, item.unitOfMeasure].filter(Boolean).join(' · ')}
                       </p>
                     </div>
-                    <div className="shrink-0 text-end">
-                      <p className="text-sm font-medium">{item.unitPrice.toLocaleString()}</p>
-                      <p className="text-xs text-muted-foreground">{item.unitOfMeasure}</p>
+                    <div className="shrink-0">
+                      <ItemPriceCompare item={item} priceTier={priceTier} />
                     </div>
                   </button>
                 ))
