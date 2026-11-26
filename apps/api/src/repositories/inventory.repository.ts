@@ -177,11 +177,25 @@ export class InventoryRepository extends BaseRepository<
       .eq('warehouse_id', warehouseId)
       .eq('items.is_active', true);
 
-    // Apply search filter
+    // Apply search filter. The columns live on the embedded `items` row, so the
+    // filter must target that table; combined with `items!inner` it drops the
+    // inventory rows whose item does not match.
     if (search) {
       const s = BaseRepository.escapeILike(search);
-      query = query.or(`items.name.ilike.%${s}%,items.sku.ilike.%${s}%,items.barcode.ilike.%${s}%`);
+      query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,barcode.ilike.%${s}%`, {
+        referencedTable: 'items',
+      });
     }
+
+    // Sort in SQL, before pagination — sorting the fetched page only orders
+    // rows within that page.
+    const ascending = sortDir === 'asc';
+    if (sortBy === 'quantity') {
+      query = query.order('quantity', { ascending });
+    } else if (sortBy === 'itemName') {
+      query = query.order('items(name)', { ascending });
+    }
+    query = query.order('id', { ascending: true });
 
     // Apply low stock filter
     if (lowStockOnly) {
@@ -223,23 +237,6 @@ export class InventoryRepository extends BaseRepository<
     if (lowStockOnly) {
       entries = entries.filter(e => e.isLowStock);
     }
-
-    // Sort
-    entries.sort((a, b) => {
-      let comparison = 0;
-      switch (sortBy) {
-        case 'itemName':
-          comparison = a.itemName.localeCompare(b.itemName);
-          break;
-        case 'quantity':
-          comparison = a.quantity - b.quantity;
-          break;
-        case 'updatedAt':
-        default:
-          comparison = 0;
-      }
-      return sortDir === 'asc' ? comparison : -comparison;
-    });
 
     return {
       data: entries,

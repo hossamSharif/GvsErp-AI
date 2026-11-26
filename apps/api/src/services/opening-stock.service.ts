@@ -2,7 +2,7 @@
  * Opening Stock Service
  *
  * Handles first-time / corrective inventory setup:
- *   - Adds quantity to on-hand (additive, never overwrites)
+ *   - Applies only the change to on-hand (set/replace, never overwrites)
  *   - Seeds a FIFO cost layer (always, even when COGS flag is off)
  *   - Posts a JE (Dr Inventory Asset / Cr Opening Balance Equity) when
  *     the accounting module is active
@@ -10,7 +10,6 @@
 
 import { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@erp/database';
-import { InventoryRepository } from '../repositories/inventory.repository';
 import { ItemRepository } from '../repositories/item.repository';
 import { WarehouseRepository } from '../repositories/warehouse.repository';
 import { AccountingService } from './accounting.service';
@@ -33,7 +32,6 @@ export class OpeningStockError extends Error {
 
 export class OpeningStockService {
   private readonly supabase: SupabaseClient<Database>;
-  private readonly inventoryRepo: InventoryRepository;
   private readonly itemRepo: ItemRepository;
   private readonly warehouseRepo: WarehouseRepository;
   private readonly accountingService: AccountingService;
@@ -41,7 +39,6 @@ export class OpeningStockService {
 
   constructor(supabase: SupabaseClient<Database>, tenantId: string) {
     this.supabase = supabase;
-    this.inventoryRepo = new InventoryRepository(supabase);
     this.itemRepo = new ItemRepository(supabase);
     this.warehouseRepo = new WarehouseRepository(supabase);
     this.accountingService = new AccountingService(supabase);
@@ -200,107 +197,27 @@ export class OpeningStockService {
 
     const { asOfDate, items } = input;
     const EPS = 0.0001;
-    let valueDelta = 0; // net change in booked opening value, across all items
-    let updated = 0;
 
-    for (const item of items) {
-      const newQty = Number(item.quantity);
-      const newCost = Number(item.unitCost);
+    // One locked transaction in the DB (migration 044): each item's inventory
+    // row is locked before its opening layers are read, so a double-submitted
+    // save waits for the first, then sees its layer and changes nothing. That
+    // race used to write duplicate opening layers and lose on-hand updates.
+    const { data, error } = await this.supabase.rpc('set_opening_stock' as any, {
+      p_tenant_id: this.tenantId,
+      p_warehouse_id: warehouseId,
+      p_as_of_date: asOfDate,
+      p_items: items.map((item) => ({
+        item_id: item.itemId,
+        quantity: Number(item.quantity),
+        unit_cost: Number(item.unitCost),
+      })),
+    });
+    if (error) throw this.mapSaveError(error);
 
-      // Step 1: read this item's existing opening layers.
-      const { data: layers, error: readErr } = await this.supabase
-        .from('stock_valuation_layers' as any)
-        .select('id, qty_in, qty_remaining, unit_cost')
-        .eq('tenant_id', this.tenantId)
-        .eq('item_id', item.itemId)
-        .eq('warehouse_id', warehouseId)
-        .is('source_invoice_id', null)
-        // Settlement overages also have no source invoice. They are adjustments,
-        // not opening stock — excluding them keeps step 4 below from deleting
-        // them when opening stock is re-saved.
-        .is('source_settlement_id', null);
-      if (readErr) throw readErr;
-
-      const openingLayers = (layers ?? []) as unknown as {
-        id: string;
-        qty_in: number;
-        qty_remaining: number;
-        unit_cost: number;
-      }[];
-
-      const openingQty = openingLayers.reduce((s, l) => s + Number(l.qty_in), 0);
-      const openingRemaining = openingLayers.reduce(
-        (s, l) => s + Number(l.qty_remaining),
-        0
-      );
-      const soldFromOpening = Math.max(0, openingQty - openingRemaining);
-      const oldValue = openingLayers.reduce(
-        (s, l) => s + Number(l.qty_in) * Number(l.unit_cost),
-        0
-      );
-
-      // Step 2: floor guard — can't set below what's already been sold.
-      if (newQty < soldFromOpening - EPS) {
-        throw new OpeningStockError(
-          `Cannot set opening stock below the ${soldFromOpening} unit(s) already sold for this item`,
-          'OPENING_BELOW_SOLD',
-          400
-        );
-      }
-
-      // Skip true no-ops (same qty and same cost).
-      const qtyUnchanged = Math.abs(newQty - openingQty) < EPS;
-      const costUnchanged = Math.abs(newCost - (openingQty > 0 ? oldValue / openingQty : newCost)) < EPS;
-      if (qtyUnchanged && costUnchanged) {
-        continue;
-      }
-
-      // Step 3: apply the on-hand delta (may be negative). The floor guarantees
-      // the resulting on-hand stays >= 0, but adjustQuantity backstops anyway.
-      const delta = newQty - openingQty;
-      if (Math.abs(delta) > EPS) {
-        await this.inventoryRepo.adjustQuantity(
-          this.tenantId,
-          item.itemId,
-          warehouseId,
-          delta,
-          0
-        );
-      }
-
-      // Step 4: consolidate — delete existing opening layers, then insert one
-      // canonical layer carrying the new qty/cost and the correct unsold
-      // remaining. Already-sold units keep their stamped COGS on invoice_items,
-      // so collapsing the layers is safe for future FIFO consumption.
-      if (openingLayers.length > 0) {
-        const { error: delErr } = await this.supabase
-          .from('stock_valuation_layers' as any)
-          .delete()
-          .in('id', openingLayers.map((l) => l.id));
-        if (delErr) throw delErr;
-      }
-
-      if (newQty > EPS) {
-        const { error: insErr } = await this.supabase
-          .from('stock_valuation_layers' as any)
-          .insert({
-            tenant_id: this.tenantId,
-            item_id: item.itemId,
-            warehouse_id: warehouseId,
-            qty_in: newQty,
-            qty_remaining: newQty - soldFromOpening,
-            unit_cost: newCost,
-            layer_date: new Date(asOfDate).toISOString(),
-            source_invoice_id: null,
-            source_invoice_item_id: null,
-          });
-        if (insErr) throw insErr;
-      }
-
-      // Step 5: accumulate the booked-value delta.
-      valueDelta += newQty * newCost - oldValue;
-      updated++;
-    }
+    const row = ((data ?? []) as Array<{ updated: number; value_delta: number | string }>)[0];
+    const updated = Number(row?.updated ?? 0);
+    // Net change in booked opening value, across all items.
+    const valueDelta = Number(row?.value_delta ?? 0);
 
     // Post a single adjusting JE for the net value change (when accounting on).
     let journalEntryId: string | null = null;
@@ -350,5 +267,27 @@ export class OpeningStockService {
     }
 
     return { updated, journalEntryId };
+  }
+
+  /** Translate set_opening_stock's RAISE codes into OpeningStockErrors. */
+  private mapSaveError(error: { message?: string }): Error {
+    const message = error.message ?? '';
+    if (message.startsWith('OPENING_BELOW_SOLD:')) {
+      const sold = Number(message.split(':')[2]);
+      return new OpeningStockError(
+        `Cannot set opening stock below the ${sold} unit(s) already sold for this item`,
+        'OPENING_BELOW_SOLD',
+        400
+      );
+    }
+    if (message.startsWith('INSUFFICIENT_STOCK:')) {
+      const [, , available, requested] = message.split(':');
+      return new OpeningStockError(
+        `Cannot lower opening stock by ${Number(requested)}: only ${Number(available)} on hand`,
+        'INSUFFICIENT_STOCK',
+        400
+      );
+    }
+    return error instanceof Error ? error : new Error(message);
   }
 }

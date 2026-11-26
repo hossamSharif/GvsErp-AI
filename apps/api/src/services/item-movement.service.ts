@@ -111,17 +111,21 @@ export class ItemMovementService {
       throw new ItemMovementError('Warehouse not found', 'WAREHOUSE_NOT_FOUND', 404);
     }
 
-    // Gather the four movement sources in parallel.
+    // Gather the movement sources in parallel. Opening-stock layers are NOT
+    // listed as rows: an opening balance is the starting position by
+    // definition, whatever date it was keyed in. Tenants commonly record
+    // opening stock AFTER they have already entered sales, so treating the
+    // layer as an in-period receipt drove the derived opening balance negative
+    // (e.g. -326). Leaving it out folds it into `openingQuantity` below, which
+    // is derived backwards from on-hand.
     const [
       invoiceRows,
-      openingRows,
       transferRows,
       settlementRows,
       onHandQuantity,
       stockValue,
     ] = await Promise.all([
       this.getInvoiceMovements(itemId, dateFrom, dateTo, warehouseId),
-      this.getOpeningLayerMovements(itemId, dateFrom, dateTo, warehouseId),
       warehouseId
         ? this.getTransferMovements(itemId, dateFrom, dateTo, warehouseId)
         : Promise.resolve<ItemMovementRow[]>([]),
@@ -132,19 +136,9 @@ export class ItemMovementService {
 
     const merged = [
       ...invoiceRows,
-      ...openingRows,
       ...transferRows,
       ...settlementRows,
     ].sort((a, b) => {
-      // Opening entries always lead, whatever their layer_date. Tenants
-      // commonly record opening stock AFTER they have already entered some
-      // sales; sorting it chronologically would run the ledger negative for
-      // most of its length and only correct itself at the very end. An opening
-      // balance is the starting position by definition, so it belongs first.
-      const aOpening = a.movementType === 'opening' ? 0 : 1;
-      const bOpening = b.movementType === 'opening' ? 0 : 1;
-      if (aOpening !== bOpening) return aOpening - bOpening;
-
       const diff = new Date(a.date).getTime() - new Date(b.date).getTime();
       // Stable secondary sort so equal dates render deterministically, with
       // incoming stock before outgoing on the same day.
@@ -308,63 +302,6 @@ export class ItemMovementService {
           cogsAmount: row.cogs_amount === null ? null : Number(row.cogs_amount),
         } as ItemMovementRow & { cogsAmount: number | null };
       });
-  }
-
-  /**
-   * Opening-stock entries. Convention (see OpeningStockService): a FIFO layer
-   * with source_invoice_id IS NULL is an opening entry rather than a purchase.
-   */
-  private async getOpeningLayerMovements(
-    itemId: string,
-    dateFrom: string,
-    dateTo: string,
-    warehouseId?: string
-  ): Promise<ItemMovementRow[]> {
-    let query = this.supabase
-      .from('stock_valuation_layers' as any)
-      .select('id, qty_in, unit_cost, layer_date, warehouse_id, warehouse:warehouses(id, name)')
-      .eq('tenant_id', this.tenantId)
-      .eq('item_id', itemId)
-      .is('source_invoice_id', null)
-      // A settlement overage also creates a layer with no source invoice, but it
-      // is an adjustment, not opening stock — it is reported by
-      // getSettlementMovements instead.
-      .is('source_settlement_id', null)
-      .gte('layer_date', dateFrom)
-      // layer_date is a timestamptz — extend to the end of the closing day so
-      // same-day entries are not silently dropped.
-      .lte('layer_date', `${dateTo}T23:59:59.999Z`);
-
-    if (warehouseId) {
-      query = query.eq('warehouse_id', warehouseId);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    return ((data ?? []) as any[]).map((row) => ({
-      id: row.id,
-      movementType: 'opening' as const,
-      date: row.layer_date,
-      invoiceId: null,
-      invoiceType: null,
-      invoiceNumber: null,
-      partyId: null,
-      partyName: null,
-      warehouseId: row.warehouse_id ?? null,
-      warehouseName: row.warehouse?.name ?? null,
-      quantityIn: Number(row.qty_in),
-      quantityOut: 0,
-      runningBalance: 0,
-      unitPrice: row.unit_cost === null ? null : Number(row.unit_cost),
-      discountPercent: null,
-      lineNet:
-        row.unit_cost === null
-          ? null
-          : round2(Number(row.qty_in) * Number(row.unit_cost)),
-      currency: null,
-      notes: null,
-    }));
   }
 
   /**

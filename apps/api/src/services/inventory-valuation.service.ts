@@ -142,95 +142,37 @@ export class InventoryValuationService {
    * cost" behavior. The shortfall is returned for the caller to log.
    */
   async consumeLayersForSale(invoice: ValuationInvoice): Promise<ConsumeResult> {
-    const { data: lines, error: lErr } = await this.supabase
-      .from('invoice_items')
-      .select('id, item_id, quantity, unit_price, discount_percent, tax_rate, line_total, cogs_amount')
-      .eq('invoice_id', invoice.id)
-      .eq('tenant_id', invoice.tenant_id);
-    if (lErr) throw lErr;
+    // One locked transaction in the DB (migration 043): each line is locked
+    // before it is costed, so a concurrent second call sees the stamped
+    // cogs_amount and skips it instead of consuming the layers twice. Every
+    // draw is recorded in layer_consumptions so a deleted/edited sale can hand
+    // it back. Short stock costs the residual at 0, as before.
+    const { data, error } = await this.supabase.rpc('consume_sale_layers' as any, {
+      p_invoice_id: invoice.id,
+      p_tenant_id: invoice.tenant_id,
+    });
+    if (error) throw error;
 
     const result: ConsumeResult = { total_cogs: 0, lines: [], short_stock: [] };
-    if (!lines || lines.length === 0) return result;
-
-    for (const lineRow of lines as unknown as Array<
-      ValuationLine & { cogs_amount: number | null }
-    >) {
-      // Idempotency: pre-existing cogs_amount means this line was already
-      // consumed. Surface it in the total so the caller's JE math stays right.
-      if (lineRow.cogs_amount !== null && lineRow.cogs_amount !== undefined) {
-        result.lines.push({
-          invoice_item_id: lineRow.id,
-          item_id: lineRow.item_id,
-          qty_requested: Number(lineRow.quantity),
-          qty_satisfied: Number(lineRow.quantity),
-          cogs: Number(lineRow.cogs_amount),
-        });
-        result.total_cogs += Number(lineRow.cogs_amount);
-        continue;
-      }
-
-      let remaining = Number(lineRow.quantity);
-      let cogs = 0;
-
-      // Pull layers oldest-first while remaining > 0. We do this in a loop
-      // rather than one query because we need to UPDATE each layer's
-      // qty_remaining as we consume it — and Supabase doesn't expose
-      // transactions, so we serialize.
-      while (remaining > 0.0001) {
-        const { data: layer, error: layerErr } = await this.supabase
-          .from('stock_valuation_layers' as any)
-          .select('id, qty_remaining, unit_cost')
-          .eq('tenant_id', invoice.tenant_id)
-          .eq('item_id', lineRow.item_id)
-          .eq('warehouse_id', invoice.warehouse_id)
-          .gt('qty_remaining', 0)
-          .order('layer_date', { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        if (layerErr) throw layerErr;
-
-        if (!layer) break; // Short stock: no more layers.
-
-        const layerRow = layer as unknown as {
-          id: string;
-          qty_remaining: number;
-          unit_cost: number;
-        };
-        const consume = Math.min(Number(layerRow.qty_remaining), remaining);
-        cogs += consume * Number(layerRow.unit_cost);
-
-        const newRemaining = Number(layerRow.qty_remaining) - consume;
-        const { error: updErr } = await this.supabase
-          .from('stock_valuation_layers' as any)
-          .update({ qty_remaining: newRemaining })
-          .eq('id', layerRow.id);
-        if (updErr) throw updErr;
-
-        remaining -= consume;
-      }
-
-      const satisfied = Number(lineRow.quantity) - remaining;
-      const roundedCogs = Math.round(cogs * 100) / 100;
-
-      // Stamp the line so reports + re-runs see the COGS.
-      const { error: stampErr } = await this.supabase
-        .from('invoice_items')
-        .update({ cogs_amount: roundedCogs } as any)
-        .eq('id', lineRow.id);
-      if (stampErr) throw stampErr;
-
+    for (const row of (data ?? []) as Array<{
+      invoice_item_id: string;
+      item_id: string;
+      qty_requested: number | string;
+      qty_satisfied: number | string;
+      cogs: number | string;
+    }>) {
       const summary: ConsumedSummary = {
-        invoice_item_id: lineRow.id,
-        item_id: lineRow.item_id,
-        qty_requested: Number(lineRow.quantity),
-        qty_satisfied: satisfied,
-        cogs: roundedCogs,
+        invoice_item_id: row.invoice_item_id,
+        item_id: row.item_id,
+        qty_requested: Number(row.qty_requested),
+        qty_satisfied: Number(row.qty_satisfied),
+        cogs: Number(row.cogs),
       };
       result.lines.push(summary);
-      if (remaining > 0.0001) {
+      if (summary.qty_requested - summary.qty_satisfied > 0.0001) {
         result.short_stock.push(summary);
       }
-      result.total_cogs += roundedCogs;
+      result.total_cogs += summary.cogs;
     }
 
     return result;

@@ -180,8 +180,17 @@ export function ItemGridTable({
                         title={
                           unavailable
                             ? t('selectWarehouseFirst')
-                            : column === 'openingQuantity' && row.openingSoldQuantity > 0
-                              ? t('soldFloorHint', { qty: row.openingSoldQuantity })
+                            : column === 'openingQuantity'
+                              ? // Opening qty is easily mistaken for the shelf
+                                // quantity — always show what is on hand now.
+                                [
+                                  t('onHandHint', { qty: row.currentQuantity }),
+                                  row.openingSoldQuantity > 0
+                                    ? t('soldFloorHint', { qty: row.openingSoldQuantity })
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ')
                               : undefined
                         }
                         onChange={(value) => onCellChange(row.itemId, column, value)}

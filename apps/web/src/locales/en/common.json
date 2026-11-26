@@ -738,7 +738,8 @@
     "rowCount": "{count} items",
     "pageOf": "Page {page} of {total}",
     "selectWarehouseFirst": "Select a warehouse to edit opening stock",
-    "soldFloorHint": "{qty} unit(s) of the opening stock have already been sold — the quantity cannot go below that.",
+    "onHandHint": "On hand now: {qty}.",
+    "soldFloorHint": "{qty} unit(s) of the opening stock have already been sold — the quantity cannot go below that. To match a shelf count, use a stock settlement.",
     "keyboardHint": "Tab moves between cells · ↑ ↓ move between rows · Enter saves the row and moves down · Esc discards the row's changes",
     "offlineNotice": "You are offline. This screen needs a live connection — changes cannot be saved until you reconnect.",
     "columns": {
@@ -782,7 +783,7 @@
       "remove": "Remove filter"
     },
     "errors": {
-      "belowSold": "{qty} unit(s) have already been sold from the opening stock — the quantity cannot go below that.",
+      "belowSold": "{qty} unit(s) have already been sold from the opening stock — the quantity cannot go below that. Opening quantity is the starting balance, not what is on the shelf now; to match a shelf count use a stock settlement.",
       "noWarehouse": "Select a warehouse before editing opening stock.",
       "emptyName": "Item name cannot be empty."
     },
@@ -1125,6 +1126,9 @@
         "finalizeFailed": "Failed to finalize invoice",
         "deletePaymentsForbidden": "You don't have permission to delete payments. Ask an administrator for the “payments: delete” permission, or remove the payment from the payments section first."
       },
+      "priceSell": "Sell",
+      "priceCost": "Cost",
+      "priceMargin": "Margin",
       "scanOrSearch": "Scan barcode or search by name / SKU...",
       "quickAddHint": "Scan a barcode to add it instantly, or type a name to search",
       "itemAdded": "Added {name}",

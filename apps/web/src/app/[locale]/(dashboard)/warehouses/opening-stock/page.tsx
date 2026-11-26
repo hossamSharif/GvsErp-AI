@@ -11,7 +11,7 @@
  *  - Additive submit (warns when a prior opening entry exists for an item)
  */
 
-import { useState, useCallback, useMemo, useEffect } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { PackagePlus, AlertCircle, Loader2, Search, X, Plus, Save } from 'lucide-react';
@@ -76,6 +76,11 @@ export default function OpeningStockPage() {
   const [qtyNotEnteredOnly, setQtyNotEnteredOnly] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [isDraftDirty, setIsDraftDirty] = useState(false);
+  // Opening qty each restored draft entry was based on. A draft restored after
+  // the opening changed elsewhere (bulk edit, another device) must not be
+  // re-submitted: it would silently reset the opening — and on-hand — back to
+  // the stale value.
+  const restoredBaselines = useRef<Record<string, number> | null>(null);
 
   const warehousesQuery = useActiveWarehouses();
   const rowsQuery = useOpeningStockRows(warehouseId || undefined);
@@ -113,7 +118,19 @@ export default function OpeningStockPage() {
     try {
       const raw = localStorage.getItem(`erp:opening-stock-draft:${id}`);
       if (raw) {
-        const draft = JSON.parse(raw) as { quantities: Record<string, string>; costs: Record<string, string>; asOfDate: string };
+        const draft = JSON.parse(raw) as {
+          quantities: Record<string, string>;
+          costs: Record<string, string>;
+          asOfDate: string;
+          baselines?: Record<string, number>;
+        };
+        // Drafts written before baselines existed hold the whole pre-filled
+        // table and cannot be checked for staleness — drop them.
+        if (!draft.baselines) {
+          localStorage.removeItem(`erp:opening-stock-draft:${id}`);
+          throw new Error('legacy draft');
+        }
+        restoredBaselines.current = draft.baselines;
         setQuantities(draft.quantities ?? {});
         setCosts(draft.costs ?? {});
         if (draft.asOfDate) setAsOfDate(draft.asOfDate);
@@ -121,7 +138,7 @@ export default function OpeningStockPage() {
         return;
       }
     } catch {
-      // ignore corrupted draft
+      // ignore corrupted or legacy draft
     }
     setQuantities({});
     setCosts({});
@@ -141,9 +158,28 @@ export default function OpeningStockPage() {
   // re-seed the OLD values, and then block the fresh values from ever applying.
   useEffect(() => {
     if (rows.length === 0) return;
+    // Discard restored draft entries whose opening has moved since the draft
+    // was saved, so they re-seed from the fresh value below.
+    const baselines = restoredBaselines.current;
+    restoredBaselines.current = null;
+    const stale = new Set(
+      baselines
+        ? rows
+            .filter(
+              (row) =>
+                baselines[row.itemId] !== undefined &&
+                Math.abs(baselines[row.itemId] - row.openingQuantity) > 1e-6
+            )
+            .map((row) => row.itemId)
+        : []
+    );
     setQuantities((prev) => {
       let changed = false;
       const next = { ...prev };
+      stale.forEach((id) => {
+        delete next[id];
+        changed = true;
+      });
       rows.forEach((row) => {
         if (next[row.itemId] === undefined && row.hasOpeningEntry && row.openingQuantity > 0) {
           next[row.itemId] = String(row.openingQuantity);
@@ -155,6 +191,10 @@ export default function OpeningStockPage() {
     setCosts((prev) => {
       let changed = false;
       const next = { ...prev };
+      stale.forEach((id) => {
+        delete next[id];
+        changed = true;
+      });
       rows.forEach((row) => {
         if (next[row.itemId] === undefined) {
           const seedCost =
@@ -177,7 +217,10 @@ export default function OpeningStockPage() {
   // unsaved edits.
   useEffect(() => {
     if (!draftKey) return;
-    const hasChanges = rows.some((row) => {
+    // Persist ONLY the edited rows, each with the opening qty it was based on.
+    // Saving the whole pre-filled table would freeze every row's opening at
+    // draft time and overwrite later changes when the draft is restored.
+    const edited = rows.filter((row) => {
       const qtyStr = quantities[row.itemId];
       if (qtyStr === undefined || qtyStr === '') return false;
       const qty = parseFloat(qtyStr);
@@ -190,10 +233,20 @@ export default function OpeningStockPage() {
         Math.abs(cost - row.openingUnitCost) > 1e-6
       );
     });
-    if (!hasChanges) return;
+    if (edited.length === 0) return;
     const timer = setTimeout(() => {
       try {
-        localStorage.setItem(draftKey, JSON.stringify({ quantities, costs, asOfDate }));
+        const draft = {
+          quantities: Object.fromEntries(edited.map((r) => [r.itemId, quantities[r.itemId]])),
+          costs: Object.fromEntries(
+            edited
+              .filter((r) => costs[r.itemId] !== undefined)
+              .map((r) => [r.itemId, costs[r.itemId]])
+          ),
+          baselines: Object.fromEntries(edited.map((r) => [r.itemId, r.openingQuantity])),
+          asOfDate,
+        };
+        localStorage.setItem(draftKey, JSON.stringify(draft));
         setIsDraftDirty(true);
       } catch {
         // localStorage full or unavailable — silently skip
@@ -240,7 +293,13 @@ export default function OpeningStockPage() {
       }));
   }, [rows, quantities, costs]);
 
+  // Set synchronously, unlike mutation.isPending (which only disables the
+  // button after a re-render): a double-click or double-tap used to send two
+  // saves a fraction of a second apart.
+  const savingRef = useRef(false);
+
   const handleSave = useCallback(() => {
+    if (savingRef.current) return;
     const items = buildItems();
     if (items.length === 0) return;
 
@@ -258,9 +317,14 @@ export default function OpeningStockPage() {
 
   const doSave = useCallback(
     (items: OpeningStockItemInput[]) => {
+      if (savingRef.current) return;
+      savingRef.current = true;
       mutation.mutate(
         { asOfDate, items },
         {
+          onSettled: () => {
+            savingRef.current = false;
+          },
           onSuccess: () => {
             toast({ title: t('saved') });
             // Clear only the submitted items' local overrides. The refetched

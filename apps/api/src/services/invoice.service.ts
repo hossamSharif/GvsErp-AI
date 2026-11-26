@@ -185,6 +185,16 @@ export function computeBalanceSnapshot(sources: BalanceSnapshotSources): Invoice
 /**
  * Service for Invoice business logic
  */
+
+/** A signed on-hand change for apply_stock_lines (migration 043). */
+interface StockLine {
+  item_id: string;
+  quantity_change: number;
+}
+
+/** Invoice line rows as InvoiceRepository.updateWithItems takes them. */
+type ItemRows = NonNullable<Parameters<InvoiceRepository['updateWithItems']>[3]>;
+
 export class InvoiceService {
   private readonly invoiceRepository: InvoiceRepository;
   private readonly accountingService: AccountingService;
@@ -491,15 +501,33 @@ export class InvoiceService {
       await this.validateParty(input.partyId, existing.type as InvoiceType);
     }
 
-    // 1) Reverse old stock movements against the original warehouse/items.
-    await this.revertInvoiceStock(existing);
-
-    // 2) Persist the field/item changes (DB triggers recompute totals).
     const updateData = this.buildInvoiceUpdateData(input);
     const items = this.mapInputItems(input);
     if (items) {
       await this.validateItems(items.map(i => i.item_id));
     }
+
+    // 1) Validate stock for the new lines BEFORE anything is written. The old
+    //    flow persisted the new lines first and, when validation then failed,
+    //    re-applied the old stock but left the new lines saved — so invoice
+    //    and stock disagreed and the next edit/delete reverted the wrong qty.
+    if (existing.type === 'sale') {
+      await this.validateEditStock(
+        existing,
+        input.warehouseId ?? existing.warehouseId,
+        items ?? this.toItemRows(existing)
+      );
+    }
+
+    // 2) Hand this sale's recorded FIFO draws back before its lines are
+    //    replaced (replacing them cascades the draw records away).
+    const recost =
+      existing.type === 'sale' && (await this.accountingService.isCogsEnabled(this.tenantId));
+    if (recost) {
+      await this.restoreSaleLayers(existing.id);
+    }
+
+    // 3) Persist the field/item changes (DB triggers recompute totals).
     const persisted = await this.invoiceRepository.updateWithItems(
       this.tenantId,
       existing.id,
@@ -507,19 +535,27 @@ export class InvoiceService {
       items
     );
 
-    // 3) For sales, validate stock against the new items in the new warehouse.
-    if (persisted.type === 'sale') {
-      try {
-        await this.validateStockAvailability(persisted.warehouseId, persisted.items);
-      } catch (err) {
-        // Re-apply the old stock movements so we don't leave inventory inflated.
-        await this.applyStockMovements(existing);
-        throw err;
+    // 4) Swap old stock for new in one transaction. If it fails (stock moved
+    //    since the check above), put the old lines back so the invoice still
+    //    matches the stock it holds.
+    try {
+      await this.swapInvoiceStock(existing);
+    } catch (err) {
+      await this.invoiceRepository.updateWithItems(
+        this.tenantId,
+        existing.id,
+        this.toUpdateData(existing),
+        this.toItemRows(existing)
+      );
+      if (recost) {
+        await this.consumeSaleLayers(existing.id);
       }
+      throw err;
     }
 
-    // 4) Apply new stock movements at the (possibly updated) warehouse.
-    await this.applyStockMovements(persisted);
+    if (recost) {
+      await this.consumeSaleLayers(persisted.id);
+    }
 
     // 5) Adjust party balance(s). Since the status didn't change, the DB
     //    trigger doesn't fire — we use the same direct-update pattern as
@@ -572,6 +608,14 @@ export class InvoiceService {
     if (existing.status === 'final') {
       await this.assertNoChildReturn(existing.id);
       await this.revertInvoiceStock(existing);
+      if (
+        existing.type === 'sale' &&
+        (await this.accountingService.isCogsEnabled(this.tenantId))
+      ) {
+        // Return the sale's FIFO draws to their layers; otherwise the deleted
+        // quantity keeps counting as "sold" (e.g. the opening-stock floor).
+        await this.restoreSaleLayers(existing.id);
+      }
       if (existing.partyId) {
         await this.updatePartyBalance(existing.partyId, -existing.total, existing.type);
       }
@@ -631,9 +675,6 @@ export class InvoiceService {
         .eq('id', id);
     }
 
-    // Apply stock movements
-    const stockMovements = await this.applyStockMovements(invoice);
-
     // Read party balance before status flip (trigger_update_party_balance_on_invoice
     // will add the invoice total when status transitions to 'final').
     let previousBalance: number | undefined;
@@ -646,8 +687,11 @@ export class InvoiceService {
       previousBalance = partyBefore ? Number(partyBefore.balance) : undefined;
     }
 
-    // Update invoice status to final (DB trigger updates party balance)
-    await this.invoiceRepository.updateStatus(this.tenantId, id, 'final');
+    // Apply stock and flip the status to final in ONE locked transaction
+    // (DB trigger updates party balance). A double-submit now fails with
+    // INVOICE_NOT_DRAFT instead of deducting the stock a second time, and a
+    // failing line rolls every line back.
+    const stockMovements = await this.finalizeInvoiceStock(invoice);
 
     // Re-read party balance after the trigger fires for the response payload
     let partyBalanceUpdate: FinalizeInvoiceResult['partyBalanceUpdate'];
@@ -1444,44 +1488,82 @@ export class InvoiceService {
     }
   }
 
+  // ==========================================================================
+  // STOCK (migration 043)
+  // ==========================================================================
+  // Every on-hand change goes through a DB function: one transaction, rows
+  // locked, relative updates, logged to stock_movements. The previous
+  // read-then-write loops could deduct twice on a double-submit, lose a
+  // concurrent update, or stop half-way and leave stock out of step with the
+  // invoices — which is how live tenants drifted below their real stock.
+
+  /**
+   * Signed stock lines an invoice applied when it was finalized
+   * (sale = out, purchase = in), multiplied by `direction`.
+   */
+  private stockLinesFor(invoice: InvoiceWithRelations, direction: 1 | -1): StockLine[] {
+    const sign = (invoice.type === 'sale' ? -1 : 1) * direction;
+    return invoice.items.map((item) => ({
+      item_id: item.itemId,
+      quantity_change: sign * Number(item.quantity),
+    }));
+  }
+
+  private async applyStockLines(
+    warehouseId: string,
+    lines: StockLine[],
+    sourceType: string,
+    sourceId: string,
+    itemNames?: Map<string, string>
+  ): Promise<NonNullable<FinalizeInvoiceResult['stockMovements']>> {
+    const { data, error } = await this.supabase.rpc('apply_stock_lines' as any, {
+      p_tenant_id: this.tenantId,
+      p_warehouse_id: warehouseId,
+      p_lines: lines,
+      p_source_type: sourceType,
+      p_source_id: sourceId,
+    });
+    if (error) throw this.mapStockError(error, itemNames);
+    return this.toStockMovements(data, warehouseId);
+  }
+
+  private async finalizeInvoiceStock(
+    invoice: InvoiceWithRelations
+  ): Promise<NonNullable<FinalizeInvoiceResult['stockMovements']>> {
+    const { data, error } = await this.supabase.rpc('finalize_invoice_stock' as any, {
+      p_invoice_id: invoice.id,
+      p_tenant_id: this.tenantId,
+    });
+    if (error) throw this.mapStockError(error, this.itemNames(invoice));
+    return this.toStockMovements(data, invoice.warehouseId);
+  }
+
+  /**
+   * Edit of a final invoice: reverse `existing`'s lines and apply the lines now
+   * stored on the invoice, in one transaction.
+   */
+  private async swapInvoiceStock(existing: InvoiceWithRelations): Promise<void> {
+    const { error } = await this.supabase.rpc('swap_invoice_stock' as any, {
+      p_invoice_id: existing.id,
+      p_tenant_id: this.tenantId,
+      p_old_warehouse_id: existing.warehouseId,
+      p_old_lines: this.stockLinesFor(existing, 1),
+    });
+    if (error) throw this.mapStockError(error, this.itemNames(existing));
+  }
+
   /**
    * Reverse the stock movements that finalization applied — i.e., add back
-   * for sales and subtract for purchases. Used by edit-final and delete-final.
+   * for sales and subtract for purchases. Used by delete-final.
    */
   private async revertInvoiceStock(invoice: InvoiceWithRelations): Promise<void> {
-    const isSale = invoice.type === 'sale';
-    for (const item of invoice.items) {
-      const { data: inventory } = await this.supabase
-        .from('inventory')
-        .select('id, quantity')
-        .eq('tenant_id', this.tenantId)
-        .eq('warehouse_id', invoice.warehouseId)
-        .eq('item_id', item.itemId)
-        .maybeSingle();
-
-      const previousQuantity = inventory ? Number(inventory.quantity) : 0;
-      // Sale: add qty back to stock. Purchase: subtract qty from stock.
-      const quantityChange = isSale ? item.quantity : -item.quantity;
-      const newQuantity = previousQuantity + quantityChange;
-
-      if (inventory) {
-        const { error } = await this.supabase
-          .from('inventory')
-          .update({ quantity: newQuantity })
-          .eq('id', inventory.id);
-        if (error) throw error;
-      } else if (isSale) {
-        const { error } = await this.supabase
-          .from('inventory')
-          .insert({
-            tenant_id: this.tenantId,
-            warehouse_id: invoice.warehouseId,
-            item_id: item.itemId,
-            quantity: newQuantity,
-          });
-        if (error) throw error;
-      }
-    }
+    await this.applyStockLines(
+      invoice.warehouseId,
+      this.stockLinesFor(invoice, -1),
+      'invoice_revert',
+      invoice.id,
+      this.itemNames(invoice)
+    );
   }
 
   /**
@@ -1499,94 +1581,18 @@ export class InvoiceService {
         originalType = parent.type as InvoiceType;
       }
     }
-    const isSaleReturn = originalType === 'sale';
-    for (const item of returnInvoice.items) {
-      const { data: inventory } = await this.supabase
-        .from('inventory')
-        .select('id, quantity')
-        .eq('tenant_id', this.tenantId)
-        .eq('warehouse_id', returnInvoice.warehouseId)
-        .eq('item_id', item.itemId)
-        .maybeSingle();
-
-      const previousQuantity = inventory ? Number(inventory.quantity) : 0;
-      // Undo a sale-return: subtract; undo a purchase-return: add.
-      const quantityChange = isSaleReturn ? -item.quantity : item.quantity;
-      const newQuantity = previousQuantity + quantityChange;
-
-      if (inventory) {
-        const { error } = await this.supabase
-          .from('inventory')
-          .update({ quantity: newQuantity })
-          .eq('id', inventory.id);
-        if (error) throw error;
-      } else if (!isSaleReturn) {
-        const { error } = await this.supabase
-          .from('inventory')
-          .insert({
-            tenant_id: this.tenantId,
-            warehouse_id: returnInvoice.warehouseId,
-            item_id: item.itemId,
-            quantity: newQuantity,
-          });
-        if (error) throw error;
-      }
-    }
-  }
-
-  /**
-   * Apply stock movements for invoice finalization
-   */
-  private async applyStockMovements(
-    invoice: InvoiceWithRelations
-  ): Promise<FinalizeInvoiceResult['stockMovements']> {
-    const movements: FinalizeInvoiceResult['stockMovements'] = [];
-    const isSale = invoice.type === 'sale';
-
-    for (const item of invoice.items) {
-      // Get current inventory
-      const { data: inventory } = await this.supabase
-        .from('inventory')
-        .select('id, quantity')
-        .eq('tenant_id', this.tenantId)
-        .eq('warehouse_id', invoice.warehouseId)
-        .eq('item_id', item.itemId)
-        .maybeSingle();
-
-      const previousQuantity = inventory ? Number(inventory.quantity) : 0;
-      const quantityChange = isSale ? -item.quantity : item.quantity;
-      const newQuantity = previousQuantity + quantityChange;
-
-      if (inventory) {
-        // Update existing inventory
-        const { error: updateError } = await this.supabase
-          .from('inventory')
-          .update({ quantity: newQuantity })
-          .eq('id', inventory.id);
-        if (updateError) throw updateError;
-      } else {
-        // Create inventory record (for purchases)
-        const { error: insertError } = await this.supabase
-          .from('inventory')
-          .insert({
-            tenant_id: this.tenantId,
-            warehouse_id: invoice.warehouseId,
-            item_id: item.itemId,
-            quantity: newQuantity,
-          });
-        if (insertError) throw insertError;
-      }
-
-      movements.push({
-        itemId: item.itemId,
-        warehouseId: invoice.warehouseId,
-        quantityChange,
-        previousQuantity,
-        newQuantity,
-      });
-    }
-
-    return movements;
+    // Undo a sale-return: subtract; undo a purchase-return: add.
+    const sign = originalType === 'sale' ? -1 : 1;
+    await this.applyStockLines(
+      returnInvoice.warehouseId,
+      returnInvoice.items.map((item) => ({
+        item_id: item.itemId,
+        quantity_change: sign * Number(item.quantity),
+      })),
+      'return_delete',
+      returnInvoice.id,
+      this.itemNames(returnInvoice)
+    );
   }
 
   /**
@@ -1596,51 +1602,154 @@ export class InvoiceService {
     returnInvoice: InvoiceWithRelations,
     originalType: InvoiceType
   ): Promise<ReturnInvoiceResult['stockMovements']> {
-    const movements: ReturnInvoiceResult['stockMovements'] = [];
-    const isSaleReturn = originalType === 'sale';
+    // Sale return: add back to stock; Purchase return: remove from stock
+    const sign = originalType === 'sale' ? 1 : -1;
+    return this.applyStockLines(
+      returnInvoice.warehouseId,
+      returnInvoice.items.map((item) => ({
+        item_id: item.itemId,
+        quantity_change: sign * Number(item.quantity),
+      })),
+      'invoice_return',
+      returnInvoice.id,
+      this.itemNames(returnInvoice)
+    );
+  }
 
-    for (const item of returnInvoice.items) {
-      const { data: inventory } = await this.supabase
-        .from('inventory')
-        .select('id, quantity')
-        .eq('tenant_id', this.tenantId)
-        .eq('warehouse_id', returnInvoice.warehouseId)
-        .eq('item_id', item.itemId)
-        .maybeSingle();
+  /** Hand a sale's recorded FIFO draws back to their layers. */
+  private async restoreSaleLayers(invoiceId: string): Promise<void> {
+    const { error } = await this.supabase.rpc('restore_sale_layers' as any, {
+      p_invoice_id: invoiceId,
+      p_tenant_id: this.tenantId,
+    });
+    if (error) throw error;
+  }
 
-      const previousQuantity = inventory ? Number(inventory.quantity) : 0;
-      // Sale return: add back to stock; Purchase return: remove from stock
-      const quantityChange = isSaleReturn ? item.quantity : -item.quantity;
-      const newQuantity = previousQuantity + quantityChange;
+  /** Re-cost a sale's lines against the FIFO layers. */
+  private async consumeSaleLayers(invoiceId: string): Promise<void> {
+    const invoice = await this.invoiceRepository.findById(this.tenantId, invoiceId);
+    if (!invoice) return;
+    await this.inventoryValuation.consumeLayersForSale({
+      id: invoice.id,
+      tenant_id: this.tenantId,
+      warehouse_id: invoice.warehouse_id,
+      finalized_at: invoice.finalized_at,
+    });
+  }
 
-      if (inventory) {
-        const { error: updateError } = await this.supabase
-          .from('inventory')
-          .update({ quantity: newQuantity })
-          .eq('id', inventory.id);
-        if (updateError) throw updateError;
-      } else if (isSaleReturn) {
-        const { error: insertError } = await this.supabase
-          .from('inventory')
-          .insert({
-            tenant_id: this.tenantId,
-            warehouse_id: returnInvoice.warehouseId,
-            item_id: item.itemId,
-            quantity: newQuantity,
-          });
-        if (insertError) throw insertError;
+  /**
+   * Pre-write stock check for editing a final sale. What this invoice already
+   * holds in the target warehouse is credited back, and lines for the same
+   * item are summed (two lines of one item each passed the old per-line check
+   * and then failed half-way through applying).
+   */
+  private async validateEditStock(
+    existing: InvoiceWithRelations,
+    warehouseId: string,
+    newItems: ItemRows
+  ): Promise<void> {
+    const requested = new Map<string, number>();
+    for (const line of newItems) {
+      requested.set(line.item_id, (requested.get(line.item_id) ?? 0) + Number(line.quantity));
+    }
+    const availability = await this.getStockAvailability(warehouseId, [...requested.keys()]);
+    const names = this.itemNames(existing);
+
+    const insufficientStock: string[] = [];
+    for (const [itemId, qty] of requested) {
+      let available = availability[itemId] || 0;
+      if (warehouseId === existing.warehouseId) {
+        for (const old of existing.items) {
+          if (old.itemId === itemId) available += Number(old.quantity);
+        }
       }
-
-      movements.push({
-        itemId: item.itemId,
-        warehouseId: returnInvoice.warehouseId,
-        quantityChange,
-        previousQuantity,
-        newQuantity,
-      });
+      if (qty > available + 1e-6) {
+        insufficientStock.push(
+          `${names.get(itemId) ?? itemId}: requested ${qty}, available ${available}`
+        );
+      }
     }
 
-    return movements;
+    if (insufficientStock.length > 0) {
+      throw new InvoiceError(
+        `Insufficient stock: ${insufficientStock.join('; ')}`,
+        'INSUFFICIENT_STOCK',
+        400
+      );
+    }
+  }
+
+  /** An invoice's lines in updateWithItems' row shape — used to roll an edit back. */
+  private toItemRows(invoice: InvoiceWithRelations): ItemRows {
+    return invoice.items.map((item, index) => ({
+      item_id: item.itemId,
+      description: item.description ?? null,
+      quantity: item.quantity,
+      unit_price: item.unitPrice,
+      discount_percent: item.discountPercent ?? 0,
+      tax_rate: item.taxRate ?? 0,
+      line_total: item.lineTotal,
+      sort_order: item.sortOrder ?? index,
+    }));
+  }
+
+  /** An invoice's editable header fields — used to roll an edit back. */
+  private toUpdateData(invoice: InvoiceWithRelations): Record<string, unknown> {
+    return {
+      party_id: invoice.partyId,
+      warehouse_id: invoice.warehouseId,
+      currency: invoice.currency,
+      exchange_rate: invoice.exchangeRate,
+      discount_amount: invoice.discountAmount,
+      notes: invoice.notes,
+      invoice_date: invoice.invoiceDate,
+    };
+  }
+
+  private itemNames(invoice: InvoiceWithRelations): Map<string, string> {
+    return new Map(invoice.items.map((i) => [i.itemId, i.item?.name ?? i.itemId]));
+  }
+
+  private toStockMovements(
+    data: unknown,
+    warehouseId: string
+  ): NonNullable<FinalizeInvoiceResult['stockMovements']> {
+    return ((data ?? []) as Array<{
+      item_id: string;
+      previous_quantity: number | string;
+      new_quantity: number | string;
+      quantity_change: number | string;
+    }>).map((row) => ({
+      itemId: row.item_id,
+      warehouseId,
+      quantityChange: Number(row.quantity_change),
+      previousQuantity: Number(row.previous_quantity),
+      newQuantity: Number(row.new_quantity),
+    }));
+  }
+
+  /** Translate the stock functions' RAISE codes into InvoiceErrors. */
+  private mapStockError(error: { message?: string }, itemNames?: Map<string, string>): Error {
+    const message = error.message ?? '';
+    if (message.startsWith('INSUFFICIENT_STOCK:')) {
+      const [, itemId, available, requested] = message.split(':');
+      const name = itemNames?.get(itemId) ?? itemId;
+      return new InvoiceError(
+        `Insufficient stock: ${name}: requested ${Number(requested)}, available ${Number(available)}`,
+        'INSUFFICIENT_STOCK',
+        400
+      );
+    }
+    if (message.startsWith('INVOICE_NOT_DRAFT')) {
+      return new InvoiceError('Only draft invoices can be finalized', 'INVOICE_NOT_DRAFT', 400);
+    }
+    if (message.startsWith('INVOICE_NOT_FINAL')) {
+      return new InvoiceError('Invoice is no longer final', 'INVOICE_NOT_FINAL', 409);
+    }
+    if (message.startsWith('INVOICE_NOT_FOUND')) {
+      return new InvoiceError('Invoice not found', 'INVOICE_NOT_FOUND', 404);
+    }
+    return error instanceof Error ? error : new Error(message);
   }
 
   /**

@@ -546,9 +546,9 @@ describe('InvoiceService.updateInvoice (linked payments)', () => {
     svc.getPaymentService = () => ({ deletePayment });
     // Past the gate: no child return, and no real stock movements to apply.
     svc.assertNoChildReturn = async () => undefined;
-    svc.revertInvoiceStock = async () => undefined;
-    svc.applyStockMovements = async () => undefined;
-    svc.validateStockAvailability = async () => undefined;
+    svc.validateEditStock = async () => undefined;
+    svc.swapInvoiceStock = async () => undefined;
+    svc.accountingService = { isCogsEnabled: async () => false };
     return { svc, deletePayment, updateWithItems };
   }
 
@@ -611,5 +611,33 @@ describe('InvoiceService.updateInvoice (linked payments)', () => {
     await svc.updateInvoice('inv-1', input);
     expect(deletePayment).not.toHaveBeenCalled();
     expect(updateWithItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes nothing when the new lines fail the stock check', async () => {
+    const { svc, updateWithItems } = setup([]);
+    const swap = vi.fn(async () => undefined);
+    svc.swapInvoiceStock = swap;
+    svc.validateEditStock = async () => {
+      throw Object.assign(new Error('Insufficient stock'), { code: 'INSUFFICIENT_STOCK' });
+    };
+    await expect(svc.updateInvoice('inv-1', input)).rejects.toMatchObject({
+      code: 'INSUFFICIENT_STOCK',
+    });
+    expect(updateWithItems).not.toHaveBeenCalled();
+    expect(swap).not.toHaveBeenCalled();
+  });
+
+  it('restores the old lines when the stock swap fails', async () => {
+    const { svc, updateWithItems } = setup([]);
+    svc.swapInvoiceStock = async () => {
+      throw Object.assign(new Error('Insufficient stock'), { code: 'INSUFFICIENT_STOCK' });
+    };
+    await expect(svc.updateInvoice('inv-1', input)).rejects.toMatchObject({
+      code: 'INSUFFICIENT_STOCK',
+    });
+    // First call persists the edit, second puts the original lines back so the
+    // invoice keeps matching the stock it holds.
+    expect(updateWithItems).toHaveBeenCalledTimes(2);
+    expect(updateWithItems.mock.calls[1][3]).toEqual([]);
   });
 });
