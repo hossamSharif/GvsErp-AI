@@ -514,10 +514,12 @@ export interface ItemMovementReport {
   dateTo: string;
   opening: {
     /**
-     * On-hand quantity at the start of the period, derived backwards as
-     * `onHand − totalIn + totalOut` so the ledger always reconciles.
+     * Stock at the start of the period: opening stock entered plus every
+     * movement dated before the range.
      */
     quantity: number;
+    /** Opening stock as entered (the starting position, any date). */
+    enteredQuantity: number;
   };
   closing: {
     /** Opening + totalIn − totalOut, i.e. what the ledger says */

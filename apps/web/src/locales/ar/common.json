@@ -3122,7 +3122,8 @@
       "thisYear": "هذه السنة"
     },
     "kpis": {
-      "openingQty": "الكمية الافتتاحية",
+      "openingQty": "الرصيد في بداية الفترة",
+      "openingQtySub": "كما في {date} · المخزون الافتتاحي المدخل: {entered}",
       "asOf": "كما في {date}",
       "purchasedQty": "الكمية المشتراة",
       "soldQty": "الكمية المباعة",

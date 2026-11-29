@@ -215,7 +215,7 @@ export class ItemMovementService {
       warehouseName,
       dateFrom,
       dateTo,
-      opening: { quantity: openingQuantity },
+      opening: { quantity: openingQuantity, enteredQuantity: openingStock },
       closing: {
         quantity: closingQuantity,
         onHandQuantity,

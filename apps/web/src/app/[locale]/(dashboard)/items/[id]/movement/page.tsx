@@ -386,7 +386,10 @@ function ItemMovementReportView() {
             <KpiCard
               label={t('kpis.openingQty')}
               value={fmtQty(report.opening.quantity)}
-              sub={t('kpis.asOf', { date: report.dateFrom })}
+              sub={t('kpis.openingQtySub', {
+                date: report.dateFrom,
+                entered: fmtQty(report.opening.enteredQuantity ?? 0),
+              })}
             />
             <KpiCard
               label={t('kpis.purchasedQty')}

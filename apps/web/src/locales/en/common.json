@@ -3122,7 +3122,8 @@
       "thisYear": "This Year"
     },
     "kpis": {
-      "openingQty": "Opening Qty",
+      "openingQty": "Balance at period start",
+      "openingQtySub": "as of {date} · opening stock entered: {entered}",
       "asOf": "as of {date}",
       "purchasedQty": "Purchased Qty",
       "soldQty": "Sold Qty",
