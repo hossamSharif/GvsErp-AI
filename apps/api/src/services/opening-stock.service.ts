@@ -142,6 +142,8 @@ export class OpeningStockService {
       openingMap.set(raw.item_id, agg);
     }
 
+    const floors = await getOpeningFloors(this.supabase, this.tenantId, warehouseId);
+
     return itemsResult.data.map((item) => {
       const costPrice =
         item.prices?.find((p) => p.priceTier === 'cost')?.price ?? 0;
@@ -161,7 +163,8 @@ export class OpeningStockService {
         hasOpeningEntry: !!agg,
         openingQuantity,
         openingRemaining,
-        openingSoldQuantity: Math.max(0, openingQuantity - openingRemaining),
+        // Lowest allowed opening, from the records (see opening_floors).
+        openingSoldQuantity: floors.get(item.id) ?? 0,
         openingUnitCost,
       };
     });
@@ -290,4 +293,27 @@ export class OpeningStockService {
     }
     return error instanceof Error ? error : new Error(message);
   }
+}
+
+/**
+ * Lowest opening each item in a warehouse may be set to: stock must never go
+ * below zero at any point in the item's history (migration 045). Items with
+ * no limit are left out.
+ */
+export async function getOpeningFloors(
+  supabase: SupabaseClient,
+  tenantId: string,
+  warehouseId: string
+): Promise<Map<string, number>> {
+  const { data, error } = await supabase.rpc('opening_floors' as any, {
+    p_tenant_id: tenantId,
+    p_warehouse_id: warehouseId,
+  });
+  if (error) throw error;
+  return new Map(
+    ((data ?? []) as Array<{ item_id: string; floor_quantity: number | string }>).map((r) => [
+      r.item_id,
+      Number(r.floor_quantity),
+    ])
+  );
 }

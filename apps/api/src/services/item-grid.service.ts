@@ -19,7 +19,7 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@erp/database';
 import { ItemRepository } from '../repositories/item.repository';
 import { ItemService } from './item.service';
-import { OpeningStockService } from './opening-stock.service';
+import { OpeningStockService, getOpeningFloors } from './opening-stock.service';
 import type {
   ItemGridRow,
   ItemGridQueryParams,
@@ -434,7 +434,13 @@ export class ItemGridService {
 
     if (error) throw error;
 
-    return (data ?? []) as unknown as ItemGridRpcRow[];
+    const rows = (data ?? []) as unknown as ItemGridRpcRow[];
+    if (!args.warehouseId || rows.length === 0) return rows;
+
+    // The opening floor comes from the records (migration 045), not from the
+    // FIFO "sold from opening" figure the grid RPC still returns.
+    const floors = await getOpeningFloors(this.supabase, this.tenantId, args.warehouseId);
+    return rows.map((row) => ({ ...row, opening_sold_qty: floors.get(row.item_id) ?? 0 }));
   }
 
   private mapRow = (row: ItemGridRpcRow): ItemGridRow => ({
