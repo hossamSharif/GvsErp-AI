@@ -22,10 +22,10 @@
  *     difference_quantity. Always included: a settlement creates or destroys
  *     stock outright, so unlike transfers it never nets to zero.
  *
- * Opening quantity is computed BACKWARDS from current on-hand
- * (`opening = onHand − totalIn + totalOut`) rather than read from the opening
- * stock layer. That works for any date range, not just since setup, and makes
- * the ledger self-reconciling: opening + in − out must equal on-hand.
+ * Opening quantity is computed FORWARD from the records: opening stock entered
+ * plus every movement dated before the range. Closing = opening + in − out,
+ * and `reconciles` compares it with current on-hand, so stock drift shows up
+ * as a mismatch instead of being absorbed into a wrong opening balance.
  *
  * Modelled on PartyService.getPartyStatement — fetch separately, merge, sort,
  * fold a running balance.
@@ -80,6 +80,16 @@ interface InvoiceLineRow {
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 const round3 = (n: number): number => Math.round((n + Number.EPSILON) * 1000) / 1000;
 
+/** Lower bound for "everything before the range". */
+const EPOCH = '1970-01-01';
+
+/** The calendar day before an ISO date (YYYY-MM-DD). */
+const dayBefore = (date: string): string => {
+  const d = new Date(`${date.slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+};
+
 export class ItemMovementService {
   private readonly supabase: SupabaseClient<Database>;
   private readonly itemRepository: ItemRepository;
@@ -113,17 +123,21 @@ export class ItemMovementService {
 
     // Gather the movement sources in parallel. Opening-stock layers are NOT
     // listed as rows: an opening balance is the starting position by
-    // definition, whatever date it was keyed in. Tenants commonly record
-    // opening stock AFTER they have already entered sales, so treating the
-    // layer as an in-period receipt drove the derived opening balance negative
-    // (e.g. -326). Leaving it out folds it into `openingQuantity` below, which
-    // is derived backwards from on-hand.
+    // definition, whatever date it was keyed in (tenants commonly record or
+    // re-save opening stock after they have entered sales). The opening
+    // balance is built FORWARD from the records — opening stock plus every
+    // movement before dateFrom — never backwards from on-hand: a drifted
+    // on-hand used to surface as a wrong opening balance. Drift now shows
+    // where it belongs, as closing vs on-hand (`reconciles`).
+    const before = dayBefore(dateFrom);
     const [
       invoiceRows,
       transferRows,
       settlementRows,
       onHandQuantity,
       stockValue,
+      openingStock,
+      priorRows,
     ] = await Promise.all([
       this.getInvoiceMovements(itemId, dateFrom, dateTo, warehouseId),
       warehouseId
@@ -132,6 +146,14 @@ export class ItemMovementService {
       this.getSettlementMovements(itemId, dateFrom, dateTo, warehouseId),
       this.getOnHandQuantity(itemId, warehouseId),
       this.getStockValue(itemId, warehouseId),
+      this.getOpeningStockQuantity(itemId, warehouseId),
+      Promise.all([
+        this.getInvoiceMovements(itemId, EPOCH, before, warehouseId),
+        warehouseId
+          ? this.getTransferMovements(itemId, EPOCH, before, warehouseId)
+          : Promise.resolve<ItemMovementRow[]>([]),
+        this.getSettlementMovements(itemId, EPOCH, before, warehouseId),
+      ]).then((groups) => groups.flat()),
     ]);
 
     const merged = [
@@ -146,11 +168,10 @@ export class ItemMovementService {
       return b.quantityIn - a.quantityIn;
     });
 
-    const totalIn = merged.reduce((sum, r) => sum + r.quantityIn, 0);
-    const totalOut = merged.reduce((sum, r) => sum + r.quantityOut, 0);
-
-    // Derive opening backwards from on-hand so the ledger reconciles.
-    const openingQuantity = round3(onHandQuantity - totalIn + totalOut);
+    const openingQuantity = round3(
+      openingStock +
+        priorRows.reduce((sum, r) => sum + r.quantityIn - r.quantityOut, 0)
+    );
 
     let running = openingQuantity;
     const withBalance = merged.map((row) => {
@@ -486,6 +507,34 @@ export class ItemMovementService {
 
     return round3(
       (data ?? []).reduce((sum, row: { quantity: number | string }) => sum + Number(row.quantity), 0)
+    );
+  }
+
+  /** Opening stock entered for the item (all opening layers, any date). */
+  private async getOpeningStockQuantity(
+    itemId: string,
+    warehouseId?: string
+  ): Promise<number> {
+    let query = this.supabase
+      .from('stock_valuation_layers' as any)
+      .select('qty_in')
+      .eq('tenant_id', this.tenantId)
+      .eq('item_id', itemId)
+      .is('source_invoice_id', null)
+      .is('source_settlement_id', null);
+
+    if (warehouseId) {
+      query = query.eq('warehouse_id', warehouseId);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    return round3(
+      ((data ?? []) as unknown as { qty_in: number | string }[]).reduce(
+        (sum, row) => sum + Number(row.qty_in),
+        0
+      )
     );
   }
 
